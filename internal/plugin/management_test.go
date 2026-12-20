@@ -44,8 +44,8 @@ func TestSettingsAPIAndRestart(t *testing.T) {
 	if strings.Contains(string(responseBody(t, raw)), "saved-secret") || strings.Contains(string(responseBody(t, raw)), "private-url") {
 		t.Fatal("settings response leaked secrets")
 	}
-	raw, _ = b.apply(oldPlan)
-	if status(t, raw) != 409 {
+	resp := b.apply(oldPlan)
+	if resp.StatusCode != 409 {
 		t.Fatal("settings change left old plan usable")
 	}
 	// Blank URL preserves it; only an explicit password change rotates the key.
@@ -96,7 +96,7 @@ func TestExplicitManagementKeyPreservesSettings(t *testing.T) {
 		}
 	}
 	applyServer(t, b, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" || r.URL.Path != "/v0/management/plugins" || r.Header.Get("Authorization") != "Bearer current-cpa-secret" {
+		if r.Method != "GET" || r.URL.Path != "/v8/management/plugins" || r.Header.Get("Authorization") != "Bearer current-cpa-secret" {
 			t.Error("unexpected password validation request")
 		}
 		w.WriteHeader(204)

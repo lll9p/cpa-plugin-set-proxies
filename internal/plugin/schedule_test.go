@@ -41,8 +41,8 @@ func TestAutoIntervalSettings(t *testing.T) {
 	for _, value := range []string{"-1", "1", "4", "1441", "null", `"5"`, "5.5"} {
 		t.Run(value, func(t *testing.T) {
 			b := testBackend(t, nil)
-			raw, _ := b.saveSettings([]byte(`{"auto_interval_minutes":` + value + `}`))
-			if status(t, raw) != 400 {
+			resp := b.saveSettings([]byte(`{"auto_interval_minutes":` + value + `}`))
+			if resp.StatusCode != 400 {
 				t.Fatalf("accepted %s", value)
 			}
 		})
@@ -50,20 +50,20 @@ func TestAutoIntervalSettings(t *testing.T) {
 	for _, n := range []int{0, 5, 1440} {
 		b := testBackend(t, nil)
 		body, _ := json.Marshal(map[string]int{"auto_interval_minutes": n})
-		raw, _ := b.saveSettings(body)
-		if status(t, raw) != 200 {
-			t.Fatalf("rejected %d: %s", n, raw)
+		resp := b.saveSettings(body)
+		if resp.StatusCode != 200 {
+			t.Fatalf("rejected %d: %+v", n, resp)
 		}
-		raw, _ = b.saveSettings([]byte(`{"excludes":["a.json"]}`))
-		if status(t, raw) != 200 || b.cfg.AutoIntervalMinutes != n {
+		resp = b.saveSettings([]byte(`{"excludes":["a.json"]}`))
+		if resp.StatusCode != 200 || b.cfg.AutoIntervalMinutes != n {
 			t.Fatal("omitted interval not preserved")
 		}
-		raw, _ = b.saveSettings([]byte(`{"management_key":"replacement"}`))
-		if status(t, raw) != 200 || b.cfg.AutoIntervalMinutes != n {
+		resp = b.saveSettings([]byte(`{"management_key":"replacement"}`))
+		if resp.StatusCode != 200 || b.cfg.AutoIntervalMinutes != n {
 			t.Fatal("password save changed interval")
 		}
-		raw, _ = b.saveSettings([]byte(`{"clear_webshare_url":true}`))
-		if status(t, raw) != 200 || b.cfg.AutoIntervalMinutes != 0 || b.schedCancel != nil || b.s.NextCheckAt != "" {
+		resp = b.saveSettings([]byte(`{"clear_webshare_url":true}`))
+		if resp.StatusCode != 200 || b.cfg.AutoIntervalMinutes != 0 || b.schedCancel != nil || b.s.NextCheckAt != "" {
 			t.Fatal("clear did not disable scheduler")
 		}
 	}
@@ -74,8 +74,8 @@ func TestAutoIntervalSettings(t *testing.T) {
 		} else {
 			b.cfg.Key = ""
 		}
-		raw, _ := b.saveSettings([]byte(`{"auto_interval_minutes":5}`))
-		if status(t, raw) != 400 {
+		resp := b.saveSettings([]byte(`{"auto_interval_minutes":5}`))
+		if resp.StatusCode != 400 {
 			t.Fatal("accepted incomplete configuration")
 		}
 	}

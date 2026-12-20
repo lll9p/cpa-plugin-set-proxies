@@ -143,6 +143,7 @@ func TestCPAConfigPath(t *testing.T) {
 		{[]string{"-config", "actual.yaml", "-password", "--config=other.yaml"}, "actual.yaml"},
 		{[]string{"positional", "--config=ignored"}, "config.yaml"},
 		{[]string{"--tui", "--standalone", "--password=secret", "--config=actual.yaml"}, "actual.yaml"},
+		{[]string{"--login-proxy=socks5://127.0.0.1:1080", "--copilot-login", "--google-ultra-login", "--config=actual.yaml"}, "actual.yaml"},
 		{[]string{"--no-browser=false", "--", "--config=ignored"}, "config.yaml"},
 		{[]string{"--config", "--leading-hyphen.yaml"}, "--leading-hyphen.yaml"},
 		{[]string{"-config=a", "--", "-config=b"}, "a"},

@@ -21,11 +21,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: linux, arch: amd64, runner: ubuntu-24.04, ext: so, image: quay.io/pypa/manylinux2014_x86_64 }
-          - { os: linux, arch: arm64, runner: ubuntu-24.04-arm, ext: so, image: quay.io/pypa/manylinux2014_aarch64 }
-          - { os: darwin, arch: amd64, runner: macos-15-intel, ext: dylib }
-          - { os: darwin, arch: arm64, runner: macos-15, ext: dylib }
-          - { os: windows, arch: amd64, runner: windows-2025, ext: dll }
+          - { os: linux, arch: amd64, runner: ubuntu-24.04, ext: so, image: quay.io/pypa/manylinux2014_x86_64, go_isa_env: "GOAMD64=v1", cgo_cflags: "-march=x86-64" }
+          - { os: linux, arch: arm64, runner: ubuntu-24.04-arm, ext: so, image: quay.io/pypa/manylinux2014_aarch64, go_isa_env: "GOARM64=v8.0", cgo_cflags: "-march=armv8-a" }
+          - { os: darwin, arch: amd64, runner: macos-15-intel, ext: dylib, go_isa_env: "GOAMD64=v1", cgo_cflags: "-march=x86-64" }
+          - { os: darwin, arch: arm64, runner: macos-15, ext: dylib, go_isa_env: "GOARM64=v8.0", cgo_cflags: "-march=armv8-a" }
+          - { os: windows, arch: amd64, runner: windows-2025, ext: dll, go_isa_env: "GOAMD64=v1", cgo_cflags: "-march=x86-64" }
     steps:
       - uses: actions/checkout@v6
       - name: Check tag matches plugin version
@@ -45,6 +45,7 @@ jobs:
           docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD:/src" -w /src -v "$(go env GOROOT):/opt/go:ro" \
             -e GOROOT=/opt/go -e HOME=/tmp -e GOFLAGS=-buildvcs=false -e CGO_ENABLED=1 \
+            -e "${{ matrix.go_isa_env }}" -e "CGO_CFLAGS=${{ matrix.cgo_cflags }}" \
             ${{ matrix.image }} \
             /opt/go/bin/go build -trimpath -ldflags="-s -w" -buildmode=c-shared -o dist/cpa-plugin-set-proxies.so ./cmd/cpa-plugin-set-proxies
 
@@ -53,8 +54,10 @@ jobs:
         shell: bash
         env:
           CGO_ENABLED: "1"
+          CGO_CFLAGS: ${{ matrix.cgo_cflags }}
         run: |
           mkdir -p dist
+          export "${{ matrix.go_isa_env }}"
           go build -trimpath -ldflags="-s -w" -buildmode=c-shared -o dist/cpa-plugin-set-proxies.${{ matrix.ext }} ./cmd/cpa-plugin-set-proxies
 
       # The CPA plugin store needs <id>_<version>_<os>_<arch>.zip with the library at the zip root.

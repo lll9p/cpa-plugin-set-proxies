@@ -35,8 +35,8 @@ func TestBackendPatchFieldsAndSingleUse(t *testing.T) {
 	scan(t, b)
 	plan := b.s.PlanID
 	want := append([]assignment(nil), b.assignments...)
-	raw, _ := b.apply(plan)
-	if status(t, raw) != 202 {
+	resp := b.apply(plan)
+	if resp.StatusCode != 202 {
 		t.Fatal("apply rejected")
 	}
 	// No browser requests are needed to drive the task after this point.
@@ -50,8 +50,8 @@ func TestBackendPatchFieldsAndSingleUse(t *testing.T) {
 			t.Fatal("assignment changed")
 		}
 	}
-	raw, _ = b.apply(plan)
-	if status(t, raw) != 409 {
+	resp = b.apply(plan)
+	if resp.StatusCode != 409 {
 		t.Fatal("plan applied twice")
 	}
 }
@@ -140,8 +140,8 @@ func TestBackendUncertainWriteDoesNotRetry(t *testing.T) {
 	if writes.Load() != 1 || b.s.Phase != "failed" || len(b.s.Results) != 1 || b.s.Results[0].Status != "unknown" {
 		t.Fatalf("uncertain write retried or concealed: %+v", b.s)
 	}
-	raw, _ := b.apply(plan)
-	if status(t, raw) != 409 {
+	resp := b.apply(plan)
+	if resp.StatusCode != 409 {
 		t.Fatal("uncertain plan reused")
 	}
 }
@@ -176,16 +176,16 @@ func TestBackendCancellationWaitsForInFlightWrite(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("write did not start")
 	}
-	raw, _ := b.start()
-	if status(t, raw) != 409 {
+	resp := b.start()
+	if resp.StatusCode != 409 {
 		t.Fatal("parallel scan accepted")
 	}
-	raw, _ = b.apply(plan)
-	if status(t, raw) != 409 {
+	resp = b.apply(plan)
+	if resp.StatusCode != 409 {
 		t.Fatal("parallel apply accepted")
 	}
-	raw, _ = b.saveSettings([]byte(`{"management_key":"replacement-secret"}`))
-	if status(t, raw) != 409 {
+	resp = b.saveSettings([]byte(`{"management_key":"replacement-secret"}`))
+	if resp.StatusCode != 409 {
 		t.Fatal("settings changed during a task")
 	}
 	cancelled := make(chan struct{})
@@ -225,8 +225,8 @@ func TestBackendListenerErrorDoesNotConsumePlan(t *testing.T) {
 	scan(t, b)
 	plan := b.s.PlanID
 	b.endpoint = func() (string, error) { return "", errors.New("secret config contents") }
-	raw, _ := b.apply(plan)
-	if status(t, raw) != 500 || b.s.PlanID != plan || b.cancel != nil || strings.Contains(string(raw), "secret config") {
+	resp := b.apply(plan)
+	if resp.StatusCode != 500 || b.s.PlanID != plan || b.cancel != nil || strings.Contains(string(resp.Body), "secret config") {
 		t.Fatal("listener failure concealed or consumed plan")
 	}
 }

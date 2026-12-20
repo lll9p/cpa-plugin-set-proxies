@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"path/filepath"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
 type applyResult struct {
@@ -24,7 +26,7 @@ func managementClient() *http.Client {
 	}
 }
 
-func (b *backend) apply(plan string) ([]byte, error) {
+func (b *backend) apply(plan string) pluginapi.ManagementResponse {
 	b.life.Lock()
 	defer b.life.Unlock()
 	b.mu.Lock()

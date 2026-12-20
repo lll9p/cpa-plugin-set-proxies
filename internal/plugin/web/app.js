@@ -1,57 +1,59 @@
 'use strict';
 const $ = id => document.getElementById(id);
+const pluginID = 'cpa-plugin-set-proxies';
+const routeBase = '/v0/management/plugins/' + pluginID;
+const allowedPaths = new Set(['/state', '/settings', '/scan', '/apply', '/cancel']);
+const revokedBridgeCodes = new Set(['unauthorized_caller', 'bridge_unavailable', 'invalid_credential', 'plugin_routes_unavailable', 'route_revoked']);
 let host = null, state = null, timer, locked = false, authenticated = false, editingKey = false, session = 0, connectionID = '', observedConnectionID = '';
 let filterMode = 'assign', pendingExclusion = '', excludeButtons = [], probeFailureOpened = false;
 const filters = {assign:['filterAssign', '待变更'], all:['filterAll', '全部'], keep:['filterKeep', '保留'], skip:['filterSkip', '跳过']};
 const probeFailures = {timeout:'连接超时', connect:'TCP 连接失败', socks_auth:'SOCKS 认证失败', socks:'SOCKS 握手失败', tls:'TLS 握手失败', unknown:'未知错误'};
-function readCPAConnection() {
+function readHostBridge() {
   try {
-    const suffix = '/v0/resource/plugins/cpa-plugin-set-proxies/ui';
-    if (!window.location.pathname.endsWith(suffix)) return null;
-    const base = window.location.origin + window.location.pathname.slice(0, -suffix.length);
-    const raw = window.localStorage.getItem('cli-proxy-auth');
-    if (!raw) return null;
-    const texts = [];
-    const version = /^enc::(v[12])::/.exec(raw)?.[1];
-    if (version) {
-      const bytes = Uint8Array.from(atob(raw.slice(9)), ch => ch.charCodeAt(0));
-      const salt = 'cli-proxy-api-webui::secure-storage';
-      // Native CPA and Manager Plus use different v2 obfuscation salts.
-      const keys = version === 'v1'
-        ? [`${salt}|${window.location.host}|${navigator.userAgent}`]
-        : [`${salt}|${window.location.host}`, `${salt}|v2|${window.location.host}`];
-      for (const key of keys) {
-        const mask = new TextEncoder().encode(key);
-        texts.push(new TextDecoder().decode(bytes.map((b, i) => b ^ mask[i % mask.length])));
-      }
-    } else texts.push(raw);
-    for (const text of texts) {
-      let saved;
-      try { saved = JSON.parse(text)?.state; } catch { continue; }
-      if (typeof saved?.apiBase !== 'string' || typeof saved.managementKey !== 'string') continue;
-      const key = saved.managementKey.trim();
-      if (!key || /[\u0000-\u001f\u007f]/.test(key)) continue;
-      const url = new URL(saved.apiBase.replace(/\/+$/, '').replace(/\/v(?:0|8)\/management$/, ''));
-      if (url.username || url.password || url.search || url.hash) continue;
-      if (url.origin + url.pathname.replace(/\/+$/, '') === base) return {base, key};
-    }
+    const parent = window.parent;
+    if (!parent || parent === window) return null;
+    const facade = parent.__CPAMP_PLUGIN_HOST__;
+    if (!facade || facade.version !== 1 || typeof facade.getBridgeContext !== 'function' || typeof facade.request !== 'function') return null;
+    const ctx = facade.getBridgeContext(window);
+    if (!ctx || ctx.version !== 1 || ctx.pluginId !== pluginID || !ctx.pluginRouteBase) return null;
+    if (!Array.isArray(ctx.capabilities) || !ctx.capabilities.includes('plugin-routes') || !ctx.capabilities.includes('host-request')) return null;
+    return {
+      facade,
+      id:JSON.stringify([ctx.managementBase, ctx.pluginRouteBase, ctx.runtimeGeneration, ctx.artifactSha256, ctx.bridgeRevision]),
+    };
   } catch {}
   return null;
 }
-const storedHost = {version:1, async request(path, body) {
-  const before = readCPAConnection();
-  if (!before || JSON.stringify(before) !== connectionID) return {status:401};
-  if (!['/state', '/settings', '/scan', '/apply', '/cancel'].includes(path)) return {status:400};
-  const response = await fetch(before.base + '/v0/management/plugins/cpa-plugin-set-proxies' + path, {
+const cpampHost = {async request(path, body) {
+  const before = readHostBridge();
+  if (!before || before.id !== connectionID) {
+    const error = new Error('bridge_unavailable');
+    error.code = 'bridge_unavailable';
+    throw error;
+  }
+  if (!allowedPaths.has(path)) return {status:400};
+  const req = {
+    target:'route',
     method:body === undefined ? 'GET' : 'POST',
-    headers:{Authorization:'Bearer ' + before.key, ...(body === undefined ? {} : {'Content-Type':'application/json'})},
-    body:body === undefined ? undefined : JSON.stringify(body),
-    credentials:'omit', redirect:'error', cache:'no-store', signal:AbortSignal.timeout(30000),
-  });
+    path:routeBase + path,
+    timeoutMs:30000,
+  };
+  if (body !== undefined) {
+    req.headers = {'Content-Type':'application/json'};
+    req.body = JSON.stringify(body);
+  }
+  const response = await before.facade.request(window, req);
+  const after = readHostBridge();
+  if (!after || after.id !== before.id) {
+    const error = new Error('bridge_unavailable');
+    error.code = 'bridge_unavailable';
+    throw error;
+  }
   let data;
-  try { data = await response.json(); } catch {}
-  const after = readCPAConnection();
-  return after?.base === before.base && after?.key === before.key ? {status:response.status, data} : {status:401};
+  if (typeof response?.body === 'string' && response.body) {
+    try { data = JSON.parse(response.body); } catch {}
+  }
+  return {status:response?.status ?? 0, data};
 }};
 const active = () => ['scanning', 'applying', 'cancelling'].includes(state?.phase);
 const phases = {idle:'空闲', scanning:'扫描中', ready:'可预览', applying:'应用中', cancelling:'正在取消', completed:'已完成', failed:'任务失败', cancelled:'已取消'};
@@ -100,7 +102,7 @@ const details = {
 };
 function elementTheme(el) {
   if (!el) return '';
-  for (const attr of ['data-theme', 'data-color-scheme', 'data-mode']) {
+  for (const attr of ['data-theme', 'data-cpamp-plugin-host', 'data-color-scheme', 'data-mode']) {
     const val = String(el.getAttribute?.(attr) ?? el[attr] ?? '').toLowerCase();
     if (val === 'dark') return 'dark';
     if (val === 'light' || val === 'white') return 'light';
@@ -115,7 +117,7 @@ function syncTheme() {
   const root = $('cpa-set-proxies');
   if (!root) return 'light';
   const docEl = document.documentElement;
-  const isCpampBridge = docEl?.getAttribute?.('data-cpamp-plugin-host') === 'true' ||
+  const isCpampBridge = Boolean(docEl?.getAttribute?.('data-cpamp-plugin-host')) ||
     /\bcpamp-plugin-host\b/.test(docEl?.className || '');
   let parentDoc = null;
   try {
@@ -187,7 +189,7 @@ function controls() {
   $('cancel').hidden = !authenticated || !(active() || state?.plan_id);
   $('refresh').hidden = false;
 }
-function disconnect(text = '未读取到 CPA 登录信息，请在管理页面记住密码后重新打开插件。') {
+function disconnect(text = '未连接到管理面板宿主，请通过 CPA 管理面板打开插件。') {
   session++; host = null; connectionID = ''; authenticated = false; state = null; locked = false; editingKey = false;
   clearTimeout(timer);
   for (const id of ['url', 'excludes', 'managementKey']) $(id).value = '';
@@ -217,10 +219,21 @@ async function request(path, body) {
   let response;
   try {
     response = await host.request(path, body);
-  } catch { throw new Error(current === session ? '网络请求失败，请刷新状态后重试。' : ''); }
+  } catch (error) {
+    if (current !== session) throw new Error('');
+    if (revokedBridgeCodes.has(error?.code) || !readHostBridge()) {
+      disconnect('宿主连接已失效，请刷新管理页面；后台任务继续运行。');
+      throw new Error('');
+    }
+    if (error?.code === 'runtime_changed') {
+      disconnect('插件运行时已更新，请刷新状态；后台任务继续运行。');
+      throw new Error('');
+    }
+    throw new Error('网络请求失败，请刷新状态后重试。');
+  }
   if (current !== session) throw new Error('');
   if (response.status === 401 || response.status === 403) {
-    disconnect('CPA 连接已失效，请刷新管理页面；后台任务继续运行。');
+    disconnect('宿主连接已失效，请刷新管理页面；后台任务继续运行。');
     throw new Error('');
   }
   if (response.status < 200 || response.status >= 300) {
@@ -422,11 +435,10 @@ async function command(path, body, saved = false, onSaved) {
   finally { if (current === session) { locked = false; controls(); poll(); } }
 }
 async function connectHost() {
-  const bridge = window.cpaPluginHost;
-  const connection = readCPAConnection();
-  observedConnectionID = JSON.stringify(connection);
-  const next = bridge?.version === 1 && typeof bridge.request === 'function' ? bridge : connection ? storedHost : null;
-  const id = next === storedHost ? JSON.stringify(connection) : '';
+  const bridge = readHostBridge();
+  const id = bridge ? bridge.id : '';
+  observedConnectionID = id;
+  const next = bridge ? cpampHost : null;
   if (next === host && id === connectionID) return;
   disconnect();
   if (!next) return;
@@ -435,12 +447,17 @@ async function connectHost() {
   await refresh(true);
   if (current === session) { locked = false; controls(); }
 }
-window.addEventListener('cpa-plugin-host-ready', connectHost);
-window.addEventListener('storage', event => { if (event.key === 'cli-proxy-auth' || event.key === null) return connectHost(); });
+window.addEventListener('message', event => {
+  if (event.origin !== window.location.origin || event.source !== window.parent) return;
+  const data = event.data;
+  if (!data || typeof data !== 'object' || data.version !== 1) return;
+  if (data.type === 'cpamp:plugin-host-context') return connectHost();
+  if (data.type === 'cpamp:plugin-theme') syncTheme();
+});
 window.addEventListener('focus', connectHost);
-// A storage event is not sent to the document that writes it (the parent iframe host).
 setInterval(() => {
-  if ((host === storedHost || !host) && JSON.stringify(readCPAConnection()) !== observedConnectionID) return connectHost();
+  const nextID = readHostBridge()?.id || '';
+  if (nextID !== observedConnectionID) return connectHost();
 }, 1000);
 $('refresh').onclick = () => refresh();
 function save(clear) {
@@ -511,4 +528,9 @@ if (typeof MutationObserver === 'function') {
 window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener?.('change', syncTheme);
 disconnect();
 syncTheme();
+try {
+  if (window.parent && window.parent !== window && typeof window.parent.postMessage === 'function' && window.location?.origin && window.location.origin !== 'null') {
+    window.parent.postMessage({type:'cpamp:plugin-ready', version:1}, window.location.origin);
+  }
+} catch {}
 connectHost();

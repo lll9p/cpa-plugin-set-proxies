@@ -102,13 +102,13 @@ func cpaConfigPath(args []string) (string, error) {
 	// shortcut: CPA RPC omits its config path; update flag arities when upstream CLI changes.
 	for _, name := range []string{
 		"password", "management-base-url", "vertex-import", "vertex-import-prefix", "siwc-bind",
-		"oauth-callback-port", "discover-timeout", "discover-service-type", "discover-include", "discover-exclude",
+		"oauth-callback-port", "login-proxy", "discover-timeout", "discover-service-type", "discover-include", "discover-exclude",
 	} {
 		fs.String(name, "", "")
 	}
 	for _, name := range []string{
 		"codex-login", "codex-device-login", "claude-login", "no-browser", "antigravity-login",
-		"kimi-login", "kimi-ai-login", "xai-login", "devin-login", "meta-login",
+		"kimi-login", "kimi-ai-login", "xai-login", "copilot-login", "devin-login", "meta-login", "google-ultra-login",
 		"discover", "discover-json", "home-disable-cluster-discovery", "tui", "standalone", "local-model",
 	} {
 		fs.Bool(name, false, "")

@@ -83,13 +83,13 @@ func TestQuiesceRejectsNewScans(t *testing.T) {
 		b := testBackend(t, []any{""})
 		scan(t, b)
 		b.handle(method, nil)
-		raw, _ := b.start()
-		if status(t, raw) != 503 {
+		resp := b.start()
+		if resp.StatusCode != 503 {
 			t.Fatal("scan accepted after stop")
 		}
 		b.handle("plugin.reconfigure", []byte(`{}`))
-		raw, _ = b.start()
-		if status(t, raw) != 202 {
+		resp = b.start()
+		if resp.StatusCode != 202 {
 			t.Fatal("reconfigure did not reopen scans")
 		}
 		<-b.finished
@@ -104,8 +104,8 @@ func TestRandomFailure(t *testing.T) {
 	defer func() { rand.Reader = original }()
 	b := testBackend(t, []any{""})
 	rand.Reader = brokenRandom{}
-	raw, _ := b.start()
-	if status(t, raw) != 500 || b.cancel != nil || b.s.PlanID != "" {
+	resp := b.start()
+	if resp.StatusCode != 500 || b.cancel != nil || b.s.PlanID != "" {
 		t.Fatal("random failure did not reject scan")
 	}
 	rand.Reader = original
@@ -145,8 +145,8 @@ func TestCredentialPathChange(t *testing.T) {
 	scan(t, b)
 	plan := b.s.PlanID
 	changed = true
-	raw, _ := b.apply(plan)
-	if status(t, raw) != 202 {
+	resp := b.apply(plan)
+	if resp.StatusCode != 202 {
 		t.Fatal("apply rejected")
 	}
 	waitTask(t, b)
@@ -176,8 +176,8 @@ func TestTokenRefreshDoesNotInvalidatePlan(t *testing.T) {
 	}
 	scan(t, b)
 	token = "after-refresh"
-	raw, err := b.apply(b.s.PlanID)
-	if err != nil || status(t, raw) != 202 {
+	resp := b.apply(b.s.PlanID)
+	if resp.StatusCode != 202 {
 		t.Fatal("token-only refresh invalidated plan")
 	}
 	waitTask(t, b)

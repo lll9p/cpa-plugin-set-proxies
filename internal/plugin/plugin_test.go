@@ -10,6 +10,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
+	wire "github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi/v2"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
 func testBackend(t *testing.T, values []any) *backend {
@@ -48,11 +52,75 @@ func testBackend(t *testing.T, values []any) *backend {
 	t.Cleanup(b.stop)
 	return b
 }
+func (b *backend) handle(method string, raw []byte) ([]byte, error) {
+	if method == "plugin.shutdown" {
+		b.life.Lock()
+		defer b.life.Unlock()
+		b.stop()
+		return json.Marshal(map[string]any{"ok": true, "result": map[string]any{}})
+	}
+	k, ok := wire.Lookup(wire.Plugin, method)
+	if !ok {
+		return json.Marshal(map[string]any{"ok": false, "error": map[string]string{"code": "invalid_request", "message": "Invalid plugin request"}})
+	}
+	var input any
+	if len(raw) > 0 {
+		switch method {
+		case pluginabi.MethodPluginRegister, pluginabi.MethodPluginReconfigure:
+			var p struct {
+				Config []byte `json:"config_yaml"`
+			}
+			if err := json.Unmarshal(raw, &p); err != nil {
+				return json.Marshal(map[string]any{"ok": false, "error": map[string]string{"code": "invalid_request", "message": "Invalid plugin request"}})
+			}
+			input = p
+		case pluginabi.MethodManagementHandle:
+			var req pluginapi.ManagementRequest
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return json.Marshal(map[string]any{"ok": true, "result": response(400, map[string]string{"error": "Invalid JSON"})})
+			}
+			input = req
+		}
+	}
+	frame, err := wire.Encode(k, wire.Request, input)
+	if err != nil {
+		return nil, err
+	}
+	reply, err := wire.Handle(frame, nil, b.handleV2)
+	if err != nil {
+		return nil, err
+	}
+	if reply.Kind == wire.Failure {
+		return json.Marshal(map[string]any{"ok": false, "error": wire.Decode(reply, nil)})
+	}
+	switch method {
+	case pluginabi.MethodPluginRegister, pluginabi.MethodPluginReconfigure:
+		var out registration
+		if err := wire.Decode(reply, &out); err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"ok": true, "result": out})
+	case pluginabi.MethodManagementRegister:
+		var out managementRegistration
+		if err := wire.Decode(reply, &out); err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"ok": true, "result": out})
+	case pluginabi.MethodManagementHandle:
+		var out pluginapi.ManagementResponse
+		if err := wire.Decode(reply, &out); err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"ok": true, "result": out})
+	default:
+		return json.Marshal(map[string]any{"ok": true, "result": map[string]any{}})
+	}
+}
 func scan(t *testing.T, b *backend) {
 	t.Helper()
-	raw, err := b.start()
-	if err != nil || status(t, raw) != 202 {
-		t.Fatalf("scan rejected: %s, %v", raw, err)
+	resp := b.start()
+	if resp.StatusCode != 202 {
+		t.Fatalf("scan rejected: %+v", resp)
 	}
 	waitTask(t, b)
 }
@@ -130,8 +198,8 @@ func TestApplyConflictAndExpiry(t *testing.T) {
 	b := testBackend(t, values)
 	scan(t, b)
 	values[0] = "direct"
-	raw, _ := b.apply(b.s.PlanID)
-	if status(t, raw) != 202 {
+	resp := b.apply(b.s.PlanID)
+	if resp.StatusCode != 202 {
 		t.Fatal("apply rejected")
 	}
 	waitTask(t, b)
@@ -141,8 +209,8 @@ func TestApplyConflictAndExpiry(t *testing.T) {
 	values[0] = nil
 	scan(t, b)
 	b.expires = time.Now().Add(-time.Second)
-	raw, _ = b.apply(b.s.PlanID)
-	if status(t, raw) != 409 {
+	resp = b.apply(b.s.PlanID)
+	if resp.StatusCode != 409 {
 		t.Fatal("expired accepted")
 	}
 }
@@ -156,8 +224,8 @@ func TestCancellationAndSingleTask(t *testing.T) {
 	}
 	b.start()
 	<-started
-	raw, _ := b.start()
-	if status(t, raw) != 409 {
+	resp := b.start()
+	if resp.StatusCode != 409 {
 		t.Fatal("parallel scan accepted")
 	}
 	b.stop()

@@ -8,41 +8,53 @@ const base = '/v0/management/plugins/cpa-plugin-set-proxies';
 const initial = () => ({configured:true, management_key_set:true, auto_interval_minutes:0, excludes:['saved.json'], phase:'idle', stage:'', done:0, total:0, summary:{pending:0}, rows:[], results:[]});
 const ready = () => ({...initial(), phase:'ready', plan_id:'plan-1', summary:{pending:5}, rows:[{name:'a.json', current_endpoint:'old:80', proposed_endpoint:'new:80', action:'assign', reason:'needs live proxy'}]});
 const pageURL = 'https://cpa.example/v0/resource/plugins/cpa-plugin-set-proxies/ui';
-const userAgent = 'CPA UI tests / 浏览器';
-const auth = (apiBase = 'https://cpa.example', managementKey = 'browser-secret') => JSON.stringify({state:{apiBase, managementKey}, version:0});
-function encodedAuth(raw, version, managerPlus = false, location = pageURL) {
-  const host = new URL(location).host;
-  const salt = 'cli-proxy-api-webui::secure-storage';
-  const mask = new TextEncoder().encode(version === 'v1' ? `${salt}|${host}|${userAgent}` : managerPlus ? `${salt}|v2|${host}` : `${salt}|${host}`);
-  const bytes = new TextEncoder().encode(raw).map((b, i) => b ^ mask[i % mask.length]);
-  return `enc::${version}::` + btoa(String.fromCharCode(...bytes));
-}
-function browserGlobals(storedAuth, location = pageURL) {
-  const storage = {raw:storedAuth, reads:[], writes:[]};
-  const globals = {URL, TextEncoder, TextDecoder, atob, btoa, AbortSignal, location:new URL(location), navigator:{userAgent}, localStorage:{
-    getItem(key) { storage.reads.push(key); assert.equal(key, 'cli-proxy-auth'); return storage.raw ?? null; },
-  }};
-  for (const method of ['setItem', 'removeItem', 'clear']) globals.localStorage[method] = (...args) => {
-    storage.writes.push({method, args});
-    throw new Error('Browser storage must remain read-only');
+const bridgeContext = (overrides = {}) => ({
+  version:1,
+  mode:'full-web',
+  pluginId:'cpa-plugin-set-proxies',
+  managementBase:'/v31415/api/v2/cpamp/v8/management',
+  pluginConfigUrl:'/v31415/api/v2/cpamp/v8/management/config/plugins/configs/cpa-plugin-set-proxies',
+  pluginRouteBase:'/v31415/api/v2/cpamp/v8/management/plugin-routes/cpa-plugin-set-proxies',
+  runtimeGeneration:101,
+  artifactSha256:'a'.repeat(64),
+  headers:{'X-CPA-Plugin-Generation':'101', 'X-CPA-Plugin-SHA256':'a'.repeat(64)},
+  managementRoutes:[
+    {method:'GET', path:base + '/state'},
+    {method:'POST', path:base + '/settings'},
+    {method:'POST', path:base + '/scan'},
+    {method:'POST', path:base + '/apply'},
+    {method:'POST', path:base + '/cancel'},
+  ],
+  credentials:'omit',
+  capabilities:['config', 'plugin-routes', 'host-request'],
+  bridgeRevision:1,
+  ...overrides,
+});
+function browserGlobals(location = pageURL) {
+  const posted = [];
+  const parent = {
+    postMessage(data, targetOrigin) { posted.push({data, targetOrigin}); },
   };
-  for (const name of ['sessionStorage', 'indexedDB']) Object.defineProperty(globals, name, {get() { throw new Error('Browser storage accessed: ' + name); }});
+  const globals = {URL, location:new URL(location), parent};
+  for (const name of ['localStorage', 'sessionStorage', 'indexedDB']) Object.defineProperty(globals, name, {get() { throw new Error('Browser storage accessed: ' + name); }});
+  globals.fetch = () => { throw new Error('Direct fetch must not be called'); };
   globals.window = globals;
-  return {globals, storage};
+  return {globals, parent, posted};
 }
-function readConnection(storedAuth, location = pageURL) {
-  const {globals, storage} = browserGlobals(storedAuth, location);
+function readBridge(setup, location = pageURL) {
+  const {globals, parent} = browserGlobals(location);
   const context = vm.createContext(globals);
-  const start = source.indexOf('function readCPAConnection()');
+  const vmWindow = vm.runInContext('window', context);
+  setup?.(globals, parent, vmWindow);
+  const start = source.indexOf("const pluginID = 'cpa-plugin-set-proxies';");
   assert.notEqual(start, -1);
-  vm.runInContext(source.slice(start, source.indexOf('\nconst storedHost', start)), context);
-  const connection = vm.runInContext('readCPAConnection()', context);
-  assert.deepEqual(storage.writes, []);
-  return connection && JSON.parse(JSON.stringify(connection));
+  vm.runInContext(source.slice(start, source.indexOf('\nconst cpampHost', start)), context);
+  const bridge = vm.runInContext('readHostBridge()', context);
+  return bridge ? {id:bridge.id} : null;
 }
-function harness({storedAuth, location = pageURL} = {}) {
+function harness({context:initialBridgeContext = null, location = pageURL} = {}) {
   const elements = new Map(), requests = [], timers = new Map(), intervals = new Map(), events = new Map();
-  const {globals, storage} = browserGlobals(storedAuth, location);
+  const {globals, parent, posted} = browserGlobals(location);
   let nextTimer = 0, nextElement = 0;
   const element = id => {
     if (!elements.has(id)) elements.set(id, {
@@ -58,24 +70,51 @@ function harness({storedAuth, location = pageURL} = {}) {
     });
     return elements.get(id);
   };
-  const h = {element, requests, timers, intervals, storage, state:initial(), status:200, postStatus:202, error:'Invalid JSON'};
+  const h = {element, requests, timers, intervals, posted, parent, state:initial(), status:200, postStatus:202, error:'Invalid JSON', bridgeContext:initialBridgeContext};
   const reply = async (path, options) => {
     requests.push({path, ...options});
     if (h.reply) return h.reply(path, options);
     const status = options.method === 'GET' ? h.status : h.postStatus;
     return {status, data:status >= 400 ? {error:h.error} : options.method === 'GET' ? structuredClone(h.state) : undefined};
   };
-  const bridge = {version:1, request:(path, body) => reply(base + path, {method:body === undefined ? 'GET' : 'POST', body:body === undefined ? undefined : JSON.stringify(body)})};
+  let vmWindow;
+  const makeFacade = () => ({
+    version:1,
+    getBridgeContext(callerWin) {
+      assert.equal(callerWin, vmWindow);
+      return h.bridgeContext;
+    },
+    async request(callerWin, req) {
+      assert.equal(callerWin, vmWindow);
+      assert.equal(req.target, 'route');
+      assert.equal(req.timeoutMs, 30000);
+      if (req.method === 'GET') {
+        assert.equal(req.headers, undefined);
+        assert.equal(req.body, undefined);
+      } else {
+        assert.deepEqual(JSON.parse(JSON.stringify(req.headers)), {'Content-Type':'application/json'});
+        assert.equal(typeof req.body, 'string');
+      }
+      const res = await reply(req.path, {method:req.method, body:req.body, headers:req.headers, req});
+      return {
+        ok:res.status >= 200 && res.status < 300,
+        status:res.status,
+        statusText:'',
+        etag:null,
+        contentType:res.data === undefined ? null : 'application/json',
+        headers:{},
+        body:res.data === undefined ? '' : typeof res.data === 'string' ? res.data : JSON.stringify(res.data),
+        errorCode:null,
+      };
+    },
+  });
+  if (initialBridgeContext) parent.__CPAMP_PLUGIN_HOST__ = makeFacade();
   Object.assign(globals, {
     document:{getElementById:element, createElement:() => element('created-' + ++nextElement)},
     setTimeout:(fn, delay) => { const id = ++nextTimer; fn.delay = delay; timers.set(id, fn); return id; },
     clearTimeout:id => timers.delete(id),
     setInterval:(fn, delay) => { const id = ++nextTimer; intervals.set(id, {fn, delay}); return id; },
     clearInterval:id => intervals.delete(id),
-    fetch:async (path, options) => {
-      const response = await reply(path, options);
-      return {status:response.status, json:async () => response.data};
-    },
     addEventListener:(name, handler) => {
       if (!events.has(name)) events.set(name, []);
       events.get(name).push(handler);
@@ -84,25 +123,32 @@ function harness({storedAuth, location = pageURL} = {}) {
   Object.defineProperty(globals.document, 'cookie', {get() { throw new Error('Cookies read'); }, set() { throw new Error('Cookies written'); }});
   globals.window = globals;
   h.context = vm.createContext(globals);
+  vmWindow = vm.runInContext('window', h.context);
   h.ready = vm.runInContext(source, h.context);
   h.fireEvent = async (name, event = {}) => {
     for (const handler of events.get(name) || []) await handler(event);
   };
-  h.setAuth = async (raw, event = 'storage') => {
-    storage.raw = raw;
-    if (event) await h.fireEvent(event, {key:'cli-proxy-auth'});
+  h.postHostContext = async (bridge = h.bridgeContext, overrides = {}) => {
+    await h.fireEvent('message', {
+      origin:globals.location.origin,
+      source:parent,
+      data:{type:'cpamp:plugin-host-context', version:1, bridge},
+      ...overrides,
+    });
   };
-  h.checkAuth = async () => {
+  h.checkBridge = async () => {
     assert.equal(intervals.size, 1);
     for (const {fn, delay} of intervals.values()) { assert.equal(delay, 1000); await fn(); }
   };
-  h.connect = async (next = bridge) => {
-    globals.cpaPluginHost = next;
-    await h.fireEvent('cpa-plugin-host-ready');
+  h.connect = async (nextContext = bridgeContext(), facade = makeFacade()) => {
+    h.bridgeContext = nextContext;
+    parent.__CPAMP_PLUGIN_HOST__ = facade;
+    await h.postHostContext(nextContext);
   };
   h.detach = async () => {
-    delete globals.cpaPluginHost;
-    await h.fireEvent('cpa-plugin-host-ready');
+    h.bridgeContext = null;
+    delete parent.__CPAMP_PLUGIN_HOST__;
+    await h.postHostContext(null);
   };
   h.tick = async () => {
     assert.equal(timers.size, 1);
@@ -114,7 +160,7 @@ function harness({storedAuth, location = pageURL} = {}) {
 function hostRequests(h) {
   for (const request of h.requests) {
     assert.ok(request.path.startsWith(base + '/'));
-    assert.equal(request.headers, undefined, 'plugin never handles authentication headers');
+    assert.equal(request.headers?.Authorization, undefined, 'plugin never handles authentication headers');
     assert.ok(['GET', 'POST'].includes(request.method));
   }
 }
@@ -123,7 +169,7 @@ test('host connection replaces plugin login, loads excludes once and preserves d
   const h = harness(), $ = h.element;
   assert.equal(h.requests.length, 0, 'public page never obtains access by itself');
   assert.equal($('scan').disabled, true);
-  assert.match($('status').textContent, /CPA.*管理页面/);
+  assert.match($('status').textContent, /CPA.*管理面板/);
   await h.connect();
   assert.equal($('excludes').value, 'saved.json');
   $('excludes').value = 'draft.json';
@@ -295,13 +341,13 @@ test('static UI has labelled dialog and controls, no CSP meta or obsolete embedd
   const ui = readFileSync(new URL('./internal/plugin/ui.go', import.meta.url), 'utf8');
   assert.doesNotMatch(html, /Content-Security-Policy|\/\*LOGIC\*\//);
   assert.doesNotMatch(ui, /logic\.js|LOGIC/);
-  assert.doesNotMatch(source, /\.(?:setItem|removeItem|clear)\s*\(|\b(sessionStorage|indexedDB)\b|document\.cookie|beforeunload|pagehide/);
+  assert.doesNotMatch(source, /\.(?:setItem|removeItem|clear)\s*\(|\b(localStorage|sessionStorage|indexedDB)\b|document\.cookie|beforeunload|pagehide|\bfetch\s*\(/);
   assert.equal(existsSync(new URL('./internal/plugin/web/logic.js', import.meta.url)), false);
   assert.doesNotMatch(html, /id="(?:login|loginButton|logout|syncKey)"/);
-  assert.doesNotMatch(source, /CPA Manager Plus|同步密钥/);
+  assert.doesNotMatch(source, /CPA Manager Plus|同步密钥|cli-proxy-auth/);
   assert.match(html, /label for="managementKey"/);
   assert.match(html, /id="managementKey" type="password" autocomplete="new-password"/);
-  assert.match(source, /getItem\(['"]cli-proxy-auth['"]\)/);
+  assert.match(source, /__CPAMP_PLUGIN_HOST__/);
   assert.match(html, /aria-labelledby="confirmTitle"/);
   assert.match(html, /关闭页面或退出不会中止任务/);
 });
@@ -481,7 +527,7 @@ test('settings, progress, apply controls and results appear only in the relevant
   assert.equal($('refresh').hidden, false, 'refresh remains available to reconnect');
 });
 
-test('theme syncs from host html, same-origin parent (including explicit light without data-theme), and standalone media fallback', () => {
+test('theme syncs from host html, same-origin parent (including explicit light without data-theme), and standalone media fallback', async () => {
   const css = readFileSync(new URL('./internal/plugin/web/style.css', import.meta.url), 'utf8');
   assert.match(css, /#cpa-set-proxies/);
   assert.doesNotMatch(css, /(^|\})\s*(:root|body|main|section|h1|h2|p|label|button|input)\s*\{/);
@@ -514,12 +560,21 @@ test('theme syncs from host html, same-origin parent (including explicit light w
   assert.equal(syncTheme(), 'light', 'same-origin parent white theme maps to light');
 
   h.context.document.documentElement = {
-    'data-cpamp-plugin-host':'true',
+    'data-cpamp-plugin-host':'dark',
     'data-theme':'dark',
     getAttribute(k) { return this[k]; },
   };
   assert.equal(syncTheme(), 'dark', 'cpamp bridge dark theme');
   assert.equal(props.size, 0, 'cpamp bridge relies on injected stylesheet rather than inline style copies');
+
+  h.context.document.documentElement['data-cpamp-plugin-host'] = 'light';
+  h.context.document.documentElement['data-theme'] = 'white';
+  await h.fireEvent('message', {
+    origin:h.context.window.location.origin,
+    source:h.context.window.parent,
+    data:{type:'cpamp:plugin-theme', version:1, theme:'light'},
+  });
+  assert.equal(root.getAttribute('data-theme'), 'light', 'cpamp:plugin-theme postMessage triggers theme sync');
 });
 
 
@@ -623,14 +678,18 @@ test('clearing the URL never submits an unfinished password change', async () =>
   assert.equal($('managementKey').value, 'unfinished-secret');
 });
 
-test('no bridge or unsupported bridge never grants access and a later ready event can connect', async () => {
+test('no bridge or unsupported bridge never grants access and a later host-context message can connect', async () => {
   const h = harness(), $ = h.element;
-  await h.connect({version:2, request:() => { throw new Error('unsupported bridge called'); }});
+  assert.deepEqual(JSON.parse(JSON.stringify(h.posted)), [{data:{type:'cpamp:plugin-ready', version:1}, targetOrigin:'https://cpa.example'}]);
+  await h.connect(bridgeContext(), {version:2, getBridgeContext:() => bridgeContext(), request:() => { throw new Error('unsupported bridge called'); }});
+  assert.equal(h.requests.length, 0);
+  assert.equal($('scan').disabled, true);
+  await h.connect(bridgeContext({pluginRouteBase:null, capabilities:['config', 'host-request']}));
   assert.equal(h.requests.length, 0);
   assert.equal($('scan').disabled, true);
   await h.connect();
   assert.equal($('scan').disabled, false);
-  await h.connect({version:1});
+  await h.connect(bridgeContext(), {version:1, getBridgeContext:() => bridgeContext()});
   assert.equal($('scan').disabled, true);
 });
 
@@ -676,101 +735,57 @@ test('malformed state data fails safely and a valid retry restores the UI', asyn
   assert.equal($('scan').disabled, false);
 });
 
-for (const format of ['plain', 'v1', 'native-v2', 'manager-plus-v2']) test(`readCPAConnection decodes ${format} without browser writes`, () => {
-  for (const prefix of ['', '/prefix']) {
-    const location = 'https://cpa.example' + prefix + '/v0/resource/plugins/cpa-plugin-set-proxies/ui';
-    const baseURL = 'https://cpa.example' + prefix;
-    const raw = auth(baseURL + '/', ' 浏览器-secret ');
-    const stored = format === 'plain' ? raw : encodedAuth(raw, format === 'v1' ? 'v1' : 'v2', format === 'manager-plus-v2', location);
-    assert.deepEqual(readConnection(stored, location), {base:baseURL, key:'浏览器-secret'});
-  }
-});
+test('readHostBridge validates CPAMP v2 facade and context strictly', () => {
+  const valid = readBridge((g, p, vmWin) => {
+    p.__CPAMP_PLUGIN_HOST__ = {version:1, getBridgeContext:w => (w === vmWin ? bridgeContext() : null), request:async () => ({})};
+  });
+  assert.ok(valid?.id);
 
-test('readCPAConnection rejects missing, malformed, unsupported and foreign auth scope', () => {
-  const invalid = [
-    null, '', '{', 'null', '[]', '{}', JSON.stringify({apiBase:'https://cpa.example', managementKey:'legacy-secret'}),
-    JSON.stringify({state:{apiBase:'https://cpa.example'}}), auth('https://cpa.example', ''),
-    JSON.stringify({state:{apiBase:42, managementKey:'secret'}}),
-    JSON.stringify({state:{apiBase:'https://cpa.example', managementKey:42}}),
-    'enc::v3::AAAA', 'enc::v2::!!!', 'enc::v1::eA==',
-    auth('https://foreign.example'), auth('http://cpa.example'), auth('https://cpa.example:8443'),
-    auth('https://cpa.example/other'), auth('https://cpa.example/prefix'),
-    auth('https://user:pass@cpa.example'), auth('https://cpa.example?secret=x'), auth('https://cpa.example#secret'),
-    auth('https://cpa.example', 'bad\r\nheader'),
+  const invalidCases = [
+    (g, p, vmWin) => { g.parent = vmWin; },
+    () => {},
+    (g, p) => { p.__CPAMP_PLUGIN_HOST__ = {version:2, getBridgeContext:() => bridgeContext(), request:async () => ({})}; },
+    (g, p) => { p.__CPAMP_PLUGIN_HOST__ = {version:1, getBridgeContext:() => null, request:async () => ({})}; },
+    (g, p) => { p.__CPAMP_PLUGIN_HOST__ = {version:1, getBridgeContext:() => bridgeContext({version:2}), request:async () => ({})}; },
+    (g, p) => { p.__CPAMP_PLUGIN_HOST__ = {version:1, getBridgeContext:() => bridgeContext({pluginId:'other-plugin'}), request:async () => ({})}; },
+    (g, p) => { p.__CPAMP_PLUGIN_HOST__ = {version:1, getBridgeContext:() => bridgeContext({pluginRouteBase:null}), request:async () => ({})}; },
+    (g, p) => { p.__CPAMP_PLUGIN_HOST__ = {version:1, getBridgeContext:() => bridgeContext({capabilities:['config']}), request:async () => ({})}; },
+    (g, p) => { p.__CPAMP_PLUGIN_HOST__ = {version:1, getBridgeContext:() => bridgeContext({capabilities:['config', 'plugin-routes']}), request:async () => ({})}; },
+    (g) => { Object.defineProperty(g, 'parent', {get() { throw new Error('cross-origin'); }}); },
   ];
-  for (const raw of invalid) assert.equal(readConnection(raw), null, String(raw));
-  const prefixed = pageURL.replace('cpa.example/', 'cpa.example/prefix/');
-  assert.equal(readConnection(auth(), prefixed), null, 'same origin is insufficient when instance base differs');
-  assert.equal(readConnection(auth('https://cpa.example/other'), prefixed), null);
-  assert.equal(readConnection(auth(), 'https://cpa.example/unrelated'), null);
-  assert.equal(readConnection(encodedAuth(auth(), 'v2', false, pageURL.replace('cpa.example', 'foreign.example'))), null, 'encrypted storage is scoped to host');
+  for (const setup of invalidCases) assert.equal(readBridge(setup), null);
 });
 
-function storageRequests(h, prefix = '', key = 'browser-secret') {
-  for (const request of h.requests.filter(r => r.headers)) {
-    assert.ok(new RegExp('^https://cpa\\.example' + prefix + base + '/(state|settings|scan|apply|cancel)$').test(request.path), request.path);
-    assert.ok(['GET', 'POST'].includes(request.method));
-    assert.equal(request.headers.Authorization, 'Bearer ' + key);
-    assert.equal(request.credentials, 'omit');
-    assert.equal(request.redirect, 'error');
-    assert.equal(request.cache, 'no-store');
-    assert.ok(request.signal instanceof AbortSignal, 'requests have a bounded lifetime');
-    if (request.method === 'POST') assert.equal(request.headers['Content-Type'], 'application/json');
-    else assert.equal(request.body, undefined);
-  }
-  assert.deepEqual(h.storage.writes, []);
-  assert.ok(h.storage.reads.every(key => key === 'cli-proxy-auth'));
-}
-
-for (const prefix of ['', '/prefix']) test(`storage-only connection loads and scans current instance ${prefix || '/'}`, async () => {
-  const h = harness({storedAuth:auth('https://cpa.example' + prefix), location:pageURL.replace('cpa.example/', 'cpa.example' + prefix + '/')}), $ = h.element;
+test('bridge connection auto-connects on load, never touches storage or fetch, and keeps server password independent', async () => {
+  const h = harness({context:bridgeContext()}), $ = h.element;
   await h.ready;
   assert.equal($('scan').disabled, false);
   assert.equal($('excludes').value, 'saved.json');
-  assert.equal($('managementKey').value, '', 'browser credential never fills server password input');
-  assert.equal(h.requests.filter(r => r.method === 'POST').length, 0, 'connection never persists browser credential on backend');
+  assert.equal($('managementKey').value, '', 'host connection never fills server password input');
+  assert.equal(h.requests.filter(r => r.method === 'POST').length, 0);
   h.state.phase = 'scanning';
   await $('scan').onclick();
   const scan = h.requests.find(r => r.path.endsWith('/scan'));
   assert.deepEqual(JSON.parse(scan.body), {});
   assert.equal(h.timers.size, 1);
-  assert.equal(h.intervals.size, 1, 'logout watcher is separate from job polling');
+  assert.equal(h.intervals.size, 1, 'bridge watcher is separate from job polling');
   h.state = ready(); await h.tick();
   $('apply').onclick();
   await $('confirmYes').onclick();
   await $('cancel').onclick();
-  storageRequests(h, prefix);
-  assert.doesNotMatch($('status').textContent + $('summary').textContent, /browser-secret/);
+  hostRequests(h);
 });
 
-test('server management password remains explicit and independent of browser authentication', async () => {
-  const h = harness({storedAuth:auth()}), $ = h.element;
-  await h.ready;
-  h.state.management_key_set = false; await $('refresh').onclick();
-  assert.equal($('managementKey').value, '');
-  $('editKey').onclick();
-  assert.equal($('keyEditor').hidden, false);
-  $('managementKey').value = 'server-only-secret';
-  await $('saveKey').onclick();
-  const post = h.requests.find(r => r.method === 'POST');
-  assert.deepEqual(JSON.parse(post.body), {management_key:'server-only-secret'});
-  assert.equal(post.headers.Authorization, 'Bearer browser-secret');
-  assert.equal($('managementKey').value, '');
-  await $('save').onclick();
-  assert.equal(Object.hasOwn(JSON.parse(h.requests.filter(r => r.method === 'POST').at(-1).body), 'management_key'), false);
-  assert.equal(h.storage.raw, auth());
-  storageRequests(h);
-});
-
-for (const event of ['storage', 'focus', 'interval']) test(`${event} detects logout, clears sensitive UI and never cancels backend work`, async () => {
-  const h = harness({storedAuth:auth()}), $ = h.element;
+for (const event of ['message', 'focus', 'interval']) test(`${event} detects host revocation, clears sensitive UI and never cancels backend work`, async () => {
+  const h = harness({context:bridgeContext()}), $ = h.element;
   await h.ready;
   h.state = {...ready(), phase:'applying', results:[{name:'a.json', status:'success'}]};
   await $('refresh').onclick();
   $('url').value = 'private-url'; $('managementKey').value = 'private-password';
-  await h.setAuth(null, false);
-  if (event === 'interval') await h.checkAuth();
-  else await h.fireEvent(event, {key:'cli-proxy-auth'});
+  h.bridgeContext = null;
+  if (event === 'interval') await h.checkBridge();
+  else if (event === 'focus') await h.fireEvent('focus');
+  else await h.postHostContext(null);
   for (const id of ['url', 'managementKey', 'excludes']) assert.equal($(id).value, '');
   for (const id of ['rows', 'results']) assert.equal($(id).children.length, 0);
   assert.equal($('summary').textContent, '');
@@ -778,42 +793,36 @@ for (const event of ['storage', 'focus', 'interval']) test(`${event} detects log
   assert.equal(h.timers.size, 0);
   assert.equal(h.requests.some(r => r.path.endsWith('/cancel')), false);
   const count = h.requests.length;
-  await h.checkAuth();
-  assert.equal(h.requests.length, count, 'unchanged logout does not retry');
-  await h.setAuth(auth());
+  await h.checkBridge();
+  assert.equal(h.requests.length, count, 'unchanged revocation does not retry');
+  h.bridgeContext = bridgeContext({bridgeRevision:2});
+  await h.checkBridge();
   assert.equal($('scan').disabled, true, 'backend is still applying');
   assert.equal(h.timers.size, 1, 'reconnection resumes watching existing backend job');
-  storageRequests(h);
+  hostRequests(h);
 });
 
-test('refresh reconnects after login and unrelated storage events do not disturb drafts', async () => {
-  const h = harness(), $ = h.element;
+test('foreign-origin or wrong-source postMessages are ignored', async () => {
+  const h = harness({context:bridgeContext()}), $ = h.element;
   await h.ready;
-  await h.setAuth(auth(), false);
-  await $('refresh').onclick();
-  assert.equal($('scan').disabled, false);
   $('url').value = 'draft';
-  const count = h.requests.length;
-  await h.fireEvent('storage', {key:'unrelated'});
-  await h.fireEvent('focus');
-  assert.equal(h.requests.length, count);
+  h.bridgeContext = null;
+  await h.postHostContext(null, {origin:'https://evil.example'});
+  await h.postHostContext(null, {source:{}});
+  await h.postHostContext(null, {data:{type:'cpamp:plugin-host-context', version:2, bridge:null}});
   assert.equal($('url').value, 'draft');
-  await h.setAuth(null, false);
-  await h.fireEvent('storage', {key:null});
-  assert.equal($('url').value, '');
-  assert.equal($('scan').disabled, true);
-  storageRequests(h);
+  assert.equal($('scan').disabled, false);
 });
 
-for (const method of ['GET', 'POST']) for (const change of ['logout', 'key', 'server']) test(`${method} discards stale response after browser ${change} without relying on events`, async () => {
-  const h = harness({storedAuth:auth()}), $ = h.element;
+for (const method of ['GET', 'POST']) for (const change of ['revoked', 'revision', 'generation']) test(`${method} discards stale response after bridge ${change} without relying on events`, async () => {
+  const h = harness({context:bridgeContext()}), $ = h.element;
   await h.ready;
   let release;
   h.reply = () => new Promise(resolve => { release = resolve; });
   $('url').value = 'old-session-draft';
   const pending = method === 'GET' ? $('refresh').onclick() : $('save').onclick();
   assert.equal(typeof release, 'function');
-  await h.setAuth(change === 'logout' ? null : change === 'key' ? auth('https://cpa.example', 'replacement-key') : auth('https://foreign.example'), false);
+  h.bridgeContext = change === 'revoked' ? null : change === 'revision' ? bridgeContext({bridgeRevision:2}) : bridgeContext({runtimeGeneration:202});
   release({status:200, data:{...ready(), phase:'applying'}});
   await pending;
   assert.equal($('scan').disabled, true);
@@ -822,11 +831,11 @@ for (const method of ['GET', 'POST']) for (const change of ['logout', 'key', 'se
   assert.equal(h.timers.size, 0);
   assert.equal(h.requests.some(r => r.path.endsWith('/cancel')), false);
   assert.equal(h.requests.filter(r => r.method === 'GET').length, method === 'GET' ? 2 : 1, 'stale POST must not trigger another state read');
-  storageRequests(h);
+  hostRequests(h);
 });
 
-test('stale storage POST cannot clear replacement-session drafts or disconnect the new session', async () => {
-  const h = harness({storedAuth:auth()}), $ = h.element;
+test('stale bridge POST cannot clear replacement-session drafts or disconnect the new session', async () => {
+  const h = harness({context:bridgeContext()}), $ = h.element;
   await h.ready;
   let release;
   h.reply = (path, options) => options.method === 'POST'
@@ -834,67 +843,56 @@ test('stale storage POST cannot clear replacement-session drafts or disconnect t
     : Promise.resolve({status:200, data:initial()});
   $('url').value = 'old-draft';
   const pending = $('save').onclick();
-  await h.setAuth(auth('https://cpa.example', 'replacement-key'));
+  await h.connect(bridgeContext({bridgeRevision:2}));
   $('url').value = 'new-session-draft'; $('managementKey').value = 'new-server-password';
   release({status:200});
   await pending;
   assert.equal($('url').value, 'new-session-draft');
   assert.equal($('managementKey').value, 'new-server-password');
   assert.equal($('scan').disabled, false);
-  assert.equal(h.requests.at(-1).headers.Authorization, 'Bearer replacement-key');
-  assert.deepEqual(h.storage.writes, []);
+  hostRequests(h);
 });
 
-test('changed browser credential is checked before a new request is sent', async () => {
-  const h = harness({storedAuth:auth()});
+test('changed bridge revision is checked before a new request is sent', async () => {
+  const h = harness({context:bridgeContext()});
   await h.ready;
   const before = h.requests.length;
-  await h.setAuth(auth('https://cpa.example', 'replacement-key'), false);
+  h.bridgeContext = bridgeContext({bridgeRevision:2});
   await h.element('scan').onclick();
-  assert.equal(h.requests.length, before, 'old adapter cannot send with a newly stored credential');
+  assert.equal(h.requests.length, before, 'old connection cannot send after bridge revision changed');
   assert.equal(h.element('scan').disabled, true);
   await h.fireEvent('focus');
   assert.equal(h.element('scan').disabled, false);
-  assert.equal(h.requests.at(-1).headers.Authorization, 'Bearer replacement-key');
-  assert.deepEqual(h.storage.writes, []);
+  hostRequests(h);
 });
 
-for (const status of [401, 403]) test(`storage HTTP ${status} disconnects without automatic request loop`, async () => {
-  const h = harness({storedAuth:auth()});
+for (const code of ['unauthorized_caller', 'bridge_unavailable', 'route_revoked', 'runtime_changed']) test(`bridge error ${code} disconnects cleanly without leaking error text`, async () => {
+  const h = harness({context:bridgeContext()}), $ = h.element;
+  await h.ready;
+  h.reply = async () => {
+    const err = new Error('sensitive internal detail');
+    err.code = code;
+    throw err;
+  };
+  await $('scan').onclick();
+  assert.equal($('scan').disabled, true);
+  assert.doesNotMatch($('status').textContent, /sensitive/);
+  assert.match($('status').textContent, code === 'runtime_changed' ? /运行时已更新/ : /宿主连接已失效/);
+});
+
+for (const status of [401, 403]) test(`bridge HTTP ${status} disconnects without automatic request loop`, async () => {
+  const h = harness({context:bridgeContext()});
   await h.ready;
   h.status = status;
   await h.element('refresh').onclick();
   assert.equal(h.element('scan').disabled, true);
   const count = h.requests.length;
-  await h.checkAuth(); await h.checkAuth();
+  await h.checkBridge(); await h.checkBridge();
   assert.equal(h.requests.length, count);
   h.status = 200;
   await h.element('refresh').onclick();
   assert.equal(h.element('scan').disabled, false);
-  storageRequests(h);
-});
-
-test('valid bridge is preferred over storage and does not handle authentication headers', async () => {
-  const h = harness({storedAuth:auth()});
-  await h.ready;
-  h.requests.length = 0;
-  await h.connect();
-  await h.element('scan').onclick();
   hostRequests(h);
-  await h.setAuth(null);
-  assert.equal(h.element('scan').disabled, false, 'browser logout must not revoke an independent host bridge');
-  assert.deepEqual(h.storage.writes, []);
-});
-
-for (const storedAuth of ['corrupt', auth('https://foreign.example'), auth('https://cpa.example/other')]) test(`invalid browser state never sends requests: ${storedAuth}`, async () => {
-  const h = harness({storedAuth});
-  await h.ready;
-  await h.element('refresh').onclick();
-  await h.element('scan').onclick();
-  assert.equal(h.requests.length, 0);
-  assert.equal(h.element('scan').disabled, true);
-  assert.equal(h.storage.raw, storedAuth, 'invalid storage must not be cleared');
-  assert.deepEqual(h.storage.writes, []);
 });
 
 test('automatic settings validate intervals and submit only on ordinary saves', async () => {

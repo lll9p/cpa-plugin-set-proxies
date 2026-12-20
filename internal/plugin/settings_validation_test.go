@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
 func TestPasswordValidationFailuresPreserveSettingsAndPlan(t *testing.T) {
@@ -31,7 +33,7 @@ func TestPasswordValidationFailuresPreserveSettingsAndPlan(t *testing.T) {
 			code, message := 502, "Unable to verify CPA management password"
 			applyServer(t, b, func(w http.ResponseWriter, r *http.Request) {
 				requests.Add(1)
-				if r.Method != "GET" || r.URL.Path != "/v0/management/plugins" || r.Header.Get("Authorization") != "Bearer "+key {
+				if r.Method != "GET" || r.URL.Path != "/v8/management/plugins" || r.Header.Get("Authorization") != "Bearer "+key {
 					t.Error("unexpected password validation request")
 				}
 				switch mode {
@@ -107,8 +109,8 @@ func TestPasswordValidationDoesNotBlockState(t *testing.T) {
 		}
 		w.WriteHeader(200)
 	})
-	saved := make(chan []byte, 1)
-	go func() { raw, _ := b.saveSettings([]byte(`{"management_key":"new-secret"}`)); saved <- raw }()
+	saved := make(chan pluginapi.ManagementResponse, 1)
+	go func() { saved <- b.saveSettings([]byte(`{"management_key":"new-secret"}`)) }()
 	select {
 	case <-started:
 	case <-time.After(3 * time.Second):
@@ -126,8 +128,8 @@ func TestPasswordValidationDoesNotBlockState(t *testing.T) {
 	}
 	close(release)
 	select {
-	case raw := <-saved:
-		if status(t, raw) != 200 {
+	case resp := <-saved:
+		if resp.StatusCode != 200 {
 			t.Fatal("save failed")
 		}
 	case <-time.After(3 * time.Second):
@@ -140,8 +142,8 @@ func TestPasswordValidationRejectsActiveTaskBeforeNetwork(t *testing.T) {
 	b.fetch = func(ctx context.Context, _ string) ([]node, error) { <-ctx.Done(); return nil, ctx.Err() }
 	b.start()
 	b.endpoint = func() (string, error) { t.Error("active task attempted password validation"); return "", nil }
-	raw, _ := b.saveSettings([]byte(`{"management_key":"new-secret"}`))
-	if status(t, raw) != 409 {
+	resp := b.saveSettings([]byte(`{"management_key":"new-secret"}`))
+	if resp.StatusCode != 409 {
 		t.Fatal("settings accepted during active task")
 	}
 	b.cancelTask()

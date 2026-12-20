@@ -42,8 +42,8 @@ func TestLifecycleLoadsOnlySavedSettings(t *testing.T) {
 	if len(b.assignments) != 0 || b.s.PlanID != "" {
 		t.Fatal("saved exclusion ignored or empty plan created")
 	}
-	raw, _ = b.saveSettings([]byte(`{"excludes":[]}`))
-	if status(t, raw) != 200 {
+	resp := b.saveSettings([]byte(`{"excludes":[]}`))
+	if resp.StatusCode != 200 {
 		t.Fatal("settings save failed")
 	}
 	scan(t, b)
@@ -52,8 +52,8 @@ func TestLifecycleLoadsOnlySavedSettings(t *testing.T) {
 	}
 	plan := b.s.PlanID
 	b.handle("plugin.reconfigure", p)
-	raw, _ = b.apply(plan)
-	if status(t, raw) != 409 {
+	resp = b.apply(plan)
+	if resp.StatusCode != 409 {
 		t.Fatal("old plan survived reconfiguration")
 	}
 }
@@ -104,8 +104,8 @@ func TestCancelReadyPlan(t *testing.T) {
 	if b.s.Phase != "cancelled" || b.s.PlanID != "" || len(b.assignments) != 0 {
 		t.Fatal("cancel left a ready plan")
 	}
-	raw, _ := b.apply(plan)
-	if status(t, raw) != 409 {
+	resp := b.apply(plan)
+	if resp.StatusCode != 409 {
 		t.Fatal("cancelled plan applied")
 	}
 }

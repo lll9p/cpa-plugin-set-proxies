@@ -1,6 +1,6 @@
 # cpa-plugin-set-proxies
 
-A CLIProxyAPI native plugin that assigns working Webshare SOCKS5 proxies to file-backed credentials. It embeds a Chinese management page and needs no CPA backend source changes, Python runtime, or separate HTTP listener. The page reuses the management frontend's remembered login, with no separate plugin login. No CPA, management frontend, or Compose changes are required.
+A CLIProxyAPI native plugin that assigns working Webshare SOCKS5 proxies to file-backed credentials. It embeds a Chinese management page and needs no CPA backend source changes, Python runtime, or separate HTTP listener. The page uses the CPAMP v2 same-origin plugin host bridge, with no separate plugin login or browser credential storage access. No CPA, management frontend, or Compose changes are required.
 
 ## Install from the CPA plugin store
 
@@ -42,17 +42,17 @@ plugins:
       enabled: true
 ```
 
-Restart CPA after manual installation. Open **代理分配** from your management frontend's plugin menu after logging into CPA with **remember password** enabled. Its static resource is:
+Restart CPA after manual installation. Open **代理分配** from your CPAMP v2 plugin menu. Its static resource is:
 
 ```text
 /v0/resource/plugins/cpa-plugin-set-proxies/ui
 ```
 
-This version targets CPA's current C ABI 1 / RPC schema 6, with the existing v8 credential endpoints. It is not a compatibility shim for older v7 credential APIs.
+This version targets CPA's Native C ABI 2 (`cliproxy_plugin_init_v2`) / RPC schema 16, with v8 management endpoints (`GET /v8/management/plugins`, `PATCH /v8/management/credentials/fields`). It does not provide ABI 1 or older v7 credential API shims.
 
 ## Usage
 
-1. Open **代理分配** from your already authenticated CPA management frontend. There is no separate plugin login or logout. The plugin reads the panel's existing `cli-proxy-auth` login record to authenticate its own same-origin requests. It never writes browser storage.
+1. Open **代理分配** from your already authenticated CPAMP v2 console. There is no separate plugin login or logout. The plugin communicates through the parent console's same-origin `__CPAMP_PLUGIN_HOST__` bridge (`plugin-routes` / `host-request`) and never reads or writes browser storage.
 2. On first setup, enter the **CPA 管理密码**, Webshare download URL, and excluded credential filenames, then choose **保存设置**. Settings are persisted at `data/cpa-plugin-set-proxies/settings.json`, relative to CPA's working directory. The backend validates an explicitly supplied password with a read-only CPA request before saving it. Settings and serialized snapshots are limited to 64 KiB. No old plugin configuration or `WEBSHARE_URL` is read, imported, or migrated.
 3. Choose **扫描并预览**. The backend downloads the saved proxy list, checks up to 24 proxies concurrently, and generates a preview without modifying credentials.
 4. Review **待变更** (the default view), or switch to **全部 / 保留 / 跳过** and search by credential filename. Filters only affect the display: **应用变更 · N** always applies the entire pending plan, as stated in the confirmation dialog.
@@ -72,15 +72,13 @@ Plans expire after ten minutes. Saving settings, scanning again, cancelling, dis
 
 ## Management frontend authentication
 
-Only the plugin needs updating. Stock native CPA and CPA Manager Plus can embed the plugin directly: the UI reads the existing `cli-proxy-auth` localStorage record, without creating, changing, migrating, or deleting it. Plain JSON and the v1/v2 obfuscation formats used by these frontends are supported. The API origin and path prefix must match the plugin's own CPA instance; credentials for another server are not used.
+The embedded page targets the CPAMP v2 same-origin plugin host bridge (`window.parent.__CPAMP_PLUGIN_HOST__` v1 with `plugin-routes` and `host-request` capabilities). It does not read `localStorage['cli-proxy-auth']`, attach `Authorization` headers, or call legacy `/v0/management/plugins/*` routes directly.
 
-Enable **remember password** when logging into your management frontend so that record includes its credential. Without a readable remembered login, the plugin shows a short prompt and a refresh button, not another login form. An already-installed `window.cpaPluginHost` v1 request bridge is still supported, but is optional.
+When opened outside an authenticated CPAMP v2 host (or when the host session/catalog is revoked), the plugin clears sensitive UI state and shows a short prompt with a refresh button, without cancelling any running backend task. Host context updates (`cpamp:plugin-host-context`), theme updates (`cpamp:plugin-theme`), focus events, and a lightweight bridge-context watcher keep the UI synchronized with the host lifecycle.
 
-The page sends only its own state/settings/scan/apply/cancel requests to CPA's authenticated plugin routes. It never reads complete credential files or sends field-update PATCHes. All downloads, probing, and credential updates run in the backend with the separately saved CPA management password. A Manager Plus login credential is not copied into that backend setting.
+The page sends only its own `state`/`settings`/`scan`/`apply`/`cancel` requests through the host bridge to CPA's scoped v8 plugin management routes. It never reads complete credential files or sends field-update PATCHes. All downloads, probing, and credential updates run in the backend with the separately saved CPA management password. A Manager Plus login credential is not copied into that backend setting.
 
-Logout or a changed remembered connection clears the UI and stops watching the job; it does not cancel the backend job. Each request checks its connection before sending and after reading its response. Storage changes in other tabs are observed immediately; changes in the embedding page are checked once per second because browsers do not send a storage event back to the writing document.
-
-The frontend and plugin must be same-origin, consistent with CPA's `frame-ancestors 'self'` policy. Other frontends can use the same login record or the optional request bridge. The plugin does not inspect private framework state or intercept the management page's requests. No management frontend rebuild or alternate panel asset is needed. The plugin installer does not select or replace a frontend.
+The frontend and plugin must be same-origin, consistent with CPA's `frame-ancestors 'self'` policy. No management frontend rebuild or alternate panel asset is needed. The plugin installer does not select or replace a frontend.
 
 ## Assignment policy
 
